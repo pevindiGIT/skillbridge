@@ -2,6 +2,8 @@ import cors from "cors";
 import express from "express";
 import prisma from "./config/prisma.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import careerRoutes from "./routes/career.routes.js";
+import skillRoutes from "./routes/skill.routes.js";
 import authRoutes from "./routes/auth.routes.js";
 
 const app = express();
@@ -19,6 +21,9 @@ app.get("/api/health", async (_req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+
+app.use("/api/careers", careerRoutes);
+app.use("/api/skills", skillRoutes);
 
 app.use(errorHandler);
 
