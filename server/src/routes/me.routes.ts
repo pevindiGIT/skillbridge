@@ -1,12 +1,18 @@
 import { Router } from "express";
 import * as controller from "../controllers/me.controller.js";
 import * as roadmap from "../controllers/roadmap.controller.js";
+import * as profile from "../controllers/profile.controller.js";
 import * as dashboard from "../controllers/dashboard.controller.js";
 import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
 
 router.use(requireAuth);
+
+router.get("/profile", profile.getProfile);
+router.patch("/profile", profile.updateProfile);
+router.put("/password", profile.changePassword);
+router.delete("/account", profile.deleteAccount);
 
 router.get("/skills", controller.listSkills);
 router.post("/skills", controller.addSkill);

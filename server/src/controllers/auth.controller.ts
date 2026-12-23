@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import * as auth from "../services/auth.service.js";
 import { HttpError } from "../utils/httpError.js";
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function credentials(req: Request) {
   const { email, password, name } = req.body ?? {};
