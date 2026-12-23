@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as controller from "../controllers/me.controller.js";
 import * as roadmap from "../controllers/roadmap.controller.js";
+import * as dashboard from "../controllers/dashboard.controller.js";
 import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
@@ -16,6 +17,10 @@ router.get("/career", controller.getCareer);
 router.put("/career", controller.setCareer);
 
 router.get("/analysis", controller.analysis);
+
+router.get("/dashboard", dashboard.dashboard);
+router.get("/progress", dashboard.progress);
+router.post("/progress", dashboard.logProgress);
 
 router.get("/roadmap", roadmap.getRoadmap);
 router.patch("/roadmap/items/:itemId", roadmap.updateItem);
