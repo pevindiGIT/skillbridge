@@ -76,6 +76,31 @@ const careers: { name: string; slug: string; description: string; reqs: Req[] }[
   },
 ];
 
+type ProjectSeed = {
+  slug: string;
+  title: string;
+  description: string;
+  difficulty: "BEGINNER" | "INTERMEDIATE" | "ADVANCED";
+  estimatedHours: number;
+  careers: string[];
+};
+
+const projects: ProjectSeed[] = [
+  { slug: "personal-portfolio", title: "Personal Portfolio", description: "Build a site that introduces you, shows your work and how to contact you.", difficulty: "BEGINNER", estimatedHours: 20, careers: ["frontend-developer", "full-stack-developer"] },
+  { slug: "todo-list-app", title: "To-do List Application", description: "Create a task list where you can add, complete and delete tasks.", difficulty: "BEGINNER", estimatedHours: 15, careers: ["frontend-developer", "full-stack-developer"] },
+  { slug: "weather-app", title: "Weather App", description: "Show the weather for any city by fetching data from a public weather API.", difficulty: "INTERMEDIATE", estimatedHours: 30, careers: ["frontend-developer", "full-stack-developer"] },
+  { slug: "ecommerce-ui", title: "E-commerce UI", description: "Design a shop front with a product list, product page and cart.", difficulty: "INTERMEDIATE", estimatedHours: 50, careers: ["frontend-developer"] },
+  { slug: "rest-api-notes", title: "Notes REST API", description: "Build a REST API with Express and PostgreSQL for creating and listing notes.", difficulty: "BEGINNER", estimatedHours: 25, careers: ["backend-developer", "full-stack-developer"] },
+  { slug: "auth-service", title: "Authentication Service", description: "Add registration, login and JWT-protected routes to an API.", difficulty: "INTERMEDIATE", estimatedHours: 35, careers: ["backend-developer", "full-stack-developer"] },
+  { slug: "blog-platform", title: "Full Stack Blog", description: "Build a blog with user accounts, posts and comments, from database to UI.", difficulty: "ADVANCED", estimatedHours: 80, careers: ["full-stack-developer"] },
+  { slug: "test-plan", title: "Test Plan for a Web App", description: "Write test cases and bug reports for an existing web application.", difficulty: "BEGINNER", estimatedHours: 15, careers: ["qa-engineer"] },
+  { slug: "e2e-suite", title: "End-to-end Test Suite", description: "Automate the main user flows of a web app with an end-to-end test tool.", difficulty: "INTERMEDIATE", estimatedHours: 40, careers: ["qa-engineer"] },
+  { slug: "dockerize-app", title: "Dockerise an Application", description: "Package a web app and its database with Docker and Docker Compose.", difficulty: "BEGINNER", estimatedHours: 15, careers: ["devops-engineer", "backend-developer"] },
+  { slug: "ci-pipeline", title: "CI/CD Pipeline", description: "Set up a pipeline that tests, builds and deploys a project on every push.", difficulty: "INTERMEDIATE", estimatedHours: 30, careers: ["devops-engineer"] },
+  { slug: "sales-dashboard", title: "Sales Analysis Dashboard", description: "Clean a sales dataset with SQL and Python, then present the findings in a dashboard.", difficulty: "INTERMEDIATE", estimatedHours: 40, careers: ["data-analyst"] },
+  { slug: "sql-practice", title: "SQL Query Practice", description: "Answer business questions from a sample database using joins and aggregates.", difficulty: "BEGINNER", estimatedHours: 12, careers: ["data-analyst", "backend-developer"] },
+];
+
 async function main() {
   const skillIds = new Map<string, number>();
   for (const [slug, [name, category]] of Object.entries(skills)) {
@@ -95,7 +120,20 @@ async function main() {
       });
     }
   }
-  console.log(`Seeded ${skillIds.size} skills, ${careers.length} careers`);
+
+  for (const { careers: careerSlugs, ...project } of projects) {
+    const p = await prisma.project.upsert({ where: { slug: project.slug }, update: project, create: project });
+    for (const slug of careerSlugs) {
+      const career = await prisma.career.findUnique({ where: { slug }, select: { id: true } });
+      if (!career) throw new Error(`Unknown career slug: ${slug}`);
+      await prisma.careerProject.upsert({
+        where: { careerId_projectId: { careerId: career.id, projectId: p.id } },
+        update: {},
+        create: { careerId: career.id, projectId: p.id },
+      });
+    }
+  }
+  console.log(`Seeded ${skillIds.size} skills, ${careers.length} careers, ${projects.length} projects`);
 }
 
 main().finally(() => prisma.$disconnect());

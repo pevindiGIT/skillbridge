@@ -6,6 +6,8 @@ import { control, inputClass } from "../components/ui/formStyles";
 import { useProfile, type Profile } from "../components/ui/useProfile";
 import { useToast } from "../components/ui/useToast";
 import { collectErrors, isEmail } from "../components/ui/validate";
+import { api } from "../lib/api";
+import { saveExtras } from "../lib/profileExtras";
 
 const years = ["2026", "2027", "2028", "2029", "2030", "2031", "Other"];
 
@@ -22,7 +24,8 @@ const button =
   "h-11 cursor-pointer whitespace-nowrap rounded-[10px] px-5 text-[15px] font-semibold transition-colors";
 
 export default function ProfilePage() {
-  const { profile, setProfile } = useProfile();
+  const { profile, setProfile, loaded } = useProfile();
+  const [busy, setBusy] = useState(false);
   // null while the form is locked; a working copy while editing.
   const [draft, setDraft] = useState<Profile | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -43,27 +46,34 @@ export default function ProfilePage() {
     setErrors({});
   }
 
-  function onSubmit(e: FormEvent<HTMLFormElement>) {
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!draft) return;
     const found = collectErrors(e.currentTarget, {
       name: !draft.name.trim() && "Enter your full name.",
       email: !isEmail(draft.email) && "Enter a valid email address.",
-      uni: !draft.uni.trim() && "Enter your university.",
-      deg: !draft.deg.trim() && "Enter your degree or programme.",
-      year: !draft.year && "Select your graduation year.",
     });
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    // The photo saves on its own, so keep the current one.
-    setProfile({
-      ...draft,
-      name: draft.name.trim(),
-      email: draft.email.trim(),
-      photo: profile.photo,
-    });
-    stopEditing();
-    notify("Profile saved");
+    setBusy(true);
+    try {
+      // The API stores only the name; the other fields are kept in this browser (see profileExtras).
+      const { profile: saved } = await api<{ profile: { name: string | null } }>(
+        "/api/me/profile",
+        "PATCH",
+        { name: draft.name.trim() },
+      );
+      // The photo saves on its own, and the email is changed in Settings.
+      const saved2 = { ...draft, name: saved.name ?? "", email: profile.email, photo: profile.photo };
+      saveExtras(profile.email, { uni: saved2.uni, deg: saved2.deg, year: saved2.year, about: saved2.about });
+      setProfile(saved2);
+      stopEditing();
+      notify("Profile saved");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not save your profile.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   function onPhoto(e: ChangeEvent<HTMLInputElement>) {
@@ -116,17 +126,20 @@ export default function ProfilePage() {
           </label>
         </div>
         <div className="min-w-0 flex-1 wrap-anywhere">
-          <h2 className="text-2xl font-semibold">{profile.name}</h2>
+          <h2 className="text-2xl font-semibold">
+            {loaded ? profile.name : "Loading…"}
+          </h2>
           <p className="text-sm text-slate-300">{profile.email}</p>
         </div>
         {!editing && (
           <button
             type="button"
+            disabled={!loaded}
             onClick={() => {
               setDraft(profile);
               document.getElementById("name")?.focus();
             }}
-            className={`${button} bg-white text-ink hover:bg-indigo-50`}
+            className={`${button} bg-white text-ink hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-60`}
           >
             Edit profile
           </button>
@@ -156,9 +169,14 @@ export default function ProfilePage() {
                 {...control(name, errors[name])}
                 value={values[name]}
                 onChange={change}
-                readOnly={!editing}
+                readOnly={!editing || name === "email"}
                 className={fieldClass}
               />
+              {name === "email" && editing && (
+                <p className="mt-1.5 text-sm text-muted">
+                  Change your email address in Settings.
+                </p>
+              )}
               <FieldError name={name} error={errors[name]} />
             </div>
           ))}
@@ -206,6 +224,7 @@ export default function ProfilePage() {
               <button
                 type="button"
                 onClick={stopEditing}
+                disabled={busy}
                 className={`${button} border border-line bg-white hover:bg-surface`}
               >
                 Cancel
@@ -213,10 +232,10 @@ export default function ProfilePage() {
             )}
             <button
               type="submit"
-              disabled={!editing}
+              disabled={!editing || busy}
               className={`${button} bg-brand text-white hover:bg-[#4338ca] disabled:cursor-not-allowed disabled:bg-slate-300`}
             >
-              Save changes
+              {busy ? "Saving…" : "Save changes"}
             </button>
           </div>
         </form>

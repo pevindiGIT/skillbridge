@@ -13,6 +13,8 @@ export type Profile = {
 export type ProfileContext = {
   profile: Profile;
   setProfile: (profile: Profile) => void;
+  /** False while the signed-in user’s profile is loading from the API. */
+  loaded: boolean;
 };
 
 /** Profile held by AppLayout, shared by the sidebar, Profile and Settings. */

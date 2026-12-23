@@ -1,64 +1,100 @@
 import { Link } from "react-router";
 import { Page, PageHeader } from "../components/ui/app";
+import { LoadError, Loading } from "../components/ui/state";
+import { useProfile } from "../components/ui/useProfile";
+import { useApi } from "../lib/useApi";
 
 const card = "rounded-2xl border border-line bg-white p-6";
 const h2 = "mb-1 text-lg font-semibold";
 
-const goalSkills = [
-  { name: "Java", done: true },
-  { name: "OOP", done: true },
-  { name: "Spring Boot" },
-  { name: "SQL" },
-  { name: "REST APIs" },
-];
+type Row = {
+  skill: { id: number; name: string };
+  currentLevel: number;
+  requiredLevel: number;
+  importance: number;
+  gap: number;
+};
+type Analysis = { currentSkills: Row[]; missingSkills: Row[]; skillGaps: Row[] };
+type Dashboard = {
+  targetCareer: { id: number; name: string } | null;
+  readinessPercent: number | null;
+  skills: { total: number; learned: number; missing: number; gaps: number };
+  topSkillGaps: Row[];
+  roadmap: { total: number; completed: number; percent: number } | null;
+  projects: { inProgress: number; completed: number };
+};
 
-const bySkill = [
-  { name: "Java", value: 78, color: "bg-success" },
-  { name: "OOP & design", value: 62, color: "bg-brand-blue" },
-  { name: "SQL & databases", value: 40, color: "bg-brand-blue" },
-  { name: "Spring Boot", value: 25, color: "bg-brand" },
-  { name: "REST APIs", value: 18, color: "bg-brand" },
-];
-
-const steps = [
-  {
-    tag: "High priority",
-    title: "Learn Spring Boot basics",
-    text: "Biggest gap for your goal. About 3 weeks.",
-    action: "Start lesson →",
-    to: "/roadmap",
-  },
-  {
-    tag: "Medium",
-    title: "Practice SQL joins",
-    text: "Raise database skills from 40% to 60%.",
-    action: "View exercises →",
-    to: "/roadmap",
-  },
-  {
-    tag: "Project",
-    title: "Build a REST API",
-    text: "Apply Java and Spring Boot in a portfolio project.",
-    action: "See project →",
-    to: "/projects",
-    green: true,
-  },
-];
+const barColor = (value: number) => (value >= 100 ? "bg-success" : value >= 50 ? "bg-brand-blue" : "bg-brand");
 
 export default function DashboardPage() {
+  const { profile } = useProfile();
+  const dash = useApi<Dashboard>("/api/me/dashboard");
+  const analysis = useApi<Analysis>(dash.data?.targetCareer ? "/api/me/analysis" : null);
+  const firstName = profile.name.split(" ")[0];
+
+  const header = (
+    <PageHeader
+      title={firstName ? `Welcome back, ${firstName}!` : "Welcome back!"}
+      lead="Here is where you stand on your career path today."
+    >
+      <Link
+        to="/skills"
+        className="whitespace-nowrap rounded-[10px] bg-brand px-[18px] py-2.5 text-sm font-semibold text-white transition hover:-translate-y-px hover:bg-[#4338ca]"
+      >
+        Update skills
+      </Link>
+    </PageHeader>
+  );
+
+  const d = dash.data;
+  const error = dash.error ?? analysis.error;
+  if (dash.loading || error || !d) {
+    return (
+      <Page width="max-w-[1180px]">
+        {header}
+        {dash.loading && <Loading />}
+        {error && (
+          <LoadError
+            error={error}
+            onRetry={() => {
+              dash.reload();
+              analysis.reload();
+            }}
+          />
+        )}
+      </Page>
+    );
+  }
+
+  if (!d.targetCareer) {
+    return (
+      <Page width="max-w-[1180px]">
+        {header}
+        <section className="rounded-2xl bg-linear-135 from-navy to-[#1e1b4b] p-8 text-white">
+          <h2 className="mb-1.5 text-[26px] font-bold">Pick a career goal to get started</h2>
+          <p className="mb-5 text-slate-300">
+            Choose the career you are aiming for. Your readiness score, skill gaps and roadmap are built around it.
+          </p>
+          <Link
+            to="/careers"
+            className="inline-flex h-11 items-center rounded-[10px] bg-white px-5 font-semibold text-ink hover:bg-indigo-50"
+          >
+            Explore careers
+          </Link>
+        </section>
+      </Page>
+    );
+  }
+
+  const rows = [...(analysis.data?.currentSkills ?? []), ...(analysis.data?.missingSkills ?? [])].sort(
+    (a, b) => b.importance - a.importance || a.skill.name.localeCompare(b.skill.name),
+  );
+  const percent = d.readinessPercent ?? 0;
+  const steps = d.topSkillGaps.slice(0, 3);
+
   return (
     <Page width="max-w-[1180px]">
-      <PageHeader
-        title="Welcome back!"
-        lead="Here is where you stand on your career path today."
-      >
-        <Link
-          to="/skills"
-          className="whitespace-nowrap rounded-[10px] bg-brand px-[18px] py-2.5 text-sm font-semibold text-white transition hover:-translate-y-px hover:bg-[#4338ca]"
-        >
-          Update skills
-        </Link>
-      </PageHeader>
+      {header}
 
       <div className="mb-5 grid gap-5 min-[1001px]:grid-cols-[1.4fr_1fr]">
         <section
@@ -70,17 +106,20 @@ export default function DashboardPage() {
             Career goal
           </p>
           <h3 className="relative mb-5 mt-1.5 text-[30px] font-bold leading-[1.3]">
-            Java Backend Developer
+            {d.targetCareer.name}
           </h3>
           <div className="relative flex flex-wrap gap-2">
-            {goalSkills.map((s) => (
+            {rows.slice(0, 10).map((s) => (
               <span
-                key={s.name}
-                className={`rounded-full border px-3 py-1 text-sm ${s.done ? "border-success text-green-300" : "border-[#475569] text-slate-300"}`}
+                key={s.skill.id}
+                className={`rounded-full border px-3 py-1 text-sm ${s.gap === 0 ? "border-success text-green-300" : "border-[#475569] text-slate-300"}`}
               >
-                {s.name}
+                {s.skill.name}
               </span>
             ))}
+            {rows.length > 10 && (
+              <span className="px-1 py-1 text-sm text-slate-400">+{rows.length - 10} more</span>
+            )}
           </div>
         </section>
 
@@ -94,53 +133,57 @@ export default function DashboardPage() {
           <div className="flex flex-col items-start gap-6 min-[761px]:flex-row min-[761px]:items-center">
             <div
               role="img"
-              aria-label="Readiness 45 percent"
-              className="grid size-[132px] shrink-0 place-items-center rounded-full bg-[conic-gradient(var(--color-brand)_45%,var(--color-line)_0)]"
+              aria-label={`Readiness ${percent} percent`}
+              style={{ background: `conic-gradient(var(--color-brand) ${percent}%, var(--color-line) 0)` }}
+              className="grid size-[132px] shrink-0 place-items-center rounded-full"
             >
               <b className="grid size-[100px] place-items-center rounded-full bg-white text-[30px] font-bold">
-                45%
+                {percent}%
               </b>
             </div>
             <div className="space-y-2 text-sm text-muted">
               <p>
-                <span className="font-semibold text-success">+8%</span> since
-                last month
+                <span className="font-semibold text-ink">{d.skills.gaps}</span>{" "}
+                {d.skills.gaps === 1 ? "skill gap" : "skill gaps"} to close
               </p>
-              <p>Target: 80% to apply for roles</p>
+              <p>
+                <span className="font-semibold text-ink">{d.skills.learned}</span> of {d.skills.total} tracked skills learned
+              </p>
+              <p>
+                Roadmap:{" "}
+                {d.roadmap ? `${d.roadmap.completed} of ${d.roadmap.total} steps done` : "not started"}
+              </p>
             </div>
           </div>
         </section>
       </div>
 
-      <section
-        aria-labelledby="overview"
-        className={`${card} mb-5 grid gap-5 min-[1001px]:grid-cols-[1.5fr_1fr]`}
-      >
-        <div>
-          <h2 id="overview" className={h2}>
-            Skills overview
-          </h2>
-          <p className="text-sm text-muted">Readiness over the last 6 weeks</p>
-          <ReadinessChart />
-        </div>
-        <div>
-          <h2 className="mb-4 text-lg font-semibold">By skill</h2>
-          <div className="space-y-4">
-            {bySkill.map((s) => (
-              <div key={s.name}>
+      <section aria-labelledby="overview" className={`${card} mb-5`}>
+        <h2 id="overview" className={h2}>
+          Skills overview
+        </h2>
+        <p className="mb-4 text-sm text-muted">Your level against what {d.targetCareer.name} needs</p>
+        {analysis.loading && <Loading />}
+        {!analysis.loading && rows.length === 0 && (
+          <p className="text-sm text-muted">This career has no required skills yet.</p>
+        )}
+        <div className="grid gap-x-10 gap-y-4 min-[1001px]:grid-cols-2">
+          {rows.map((s) => {
+            const value = s.requiredLevel > 0 ? Math.min(100, Math.round((s.currentLevel / s.requiredLevel) * 100)) : 100;
+            return (
+              <div key={s.skill.id}>
                 <div className="mb-1.5 flex justify-between text-sm font-medium">
-                  <span>{s.name}</span>
-                  <span className="text-muted">{s.value}%</span>
+                  <span>{s.skill.name}</span>
+                  <span className="text-muted">
+                    {s.currentLevel} of {s.requiredLevel}
+                  </span>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-line">
-                  <div
-                    className={`h-full rounded-full ${s.color}`}
-                    style={{ width: `${s.value}%` }}
-                  />
+                  <div className={`h-full rounded-full ${barColor(value)}`} style={{ width: `${value}%` }} />
                 </div>
               </div>
-            ))}
-          </div>
+            );
+          })}
         </div>
       </section>
 
@@ -151,85 +194,29 @@ export default function DashboardPage() {
         <p className="text-sm text-muted">
           The fastest ways to close your biggest gaps
         </p>
+        {steps.length === 0 && (
+          <p className="mt-4 text-sm text-muted">You meet every requirement for this career. Nice work.</p>
+        )}
         <div className="mt-4 grid gap-4 min-[1001px]:grid-cols-3">
           {steps.map((s) => (
             <div
-              key={s.title}
+              key={s.skill.id}
               className="flex flex-col gap-1.5 rounded-xl border border-line p-4 transition-colors hover:border-brand"
             >
-              <span
-                className={`self-start rounded-full px-2.5 py-0.5 text-xs font-semibold ${s.green ? "bg-green-100 text-success" : "bg-indigo-50 text-brand"}`}
-              >
-                {s.tag}
+              <span className="self-start rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-brand">
+                {s.importance >= 4 ? "High priority" : "Medium"}
               </span>
-              <h3 className="mt-1 text-base font-bold">{s.title}</h3>
-              <p className="flex-1 text-sm text-muted">{s.text}</p>
-              <Link to={s.to} className="text-sm font-semibold text-brand-blue">
-                {s.action}
+              <h3 className="mt-1 text-base font-bold">Improve {s.skill.name}</h3>
+              <p className="flex-1 text-sm text-muted">
+                You are at level {s.currentLevel} and the role needs level {s.requiredLevel}.
+              </p>
+              <Link to="/roadmap" className="text-sm font-semibold text-brand-blue">
+                Open roadmap →
               </Link>
             </div>
           ))}
         </div>
       </section>
     </Page>
-  );
-}
-
-function ReadinessChart() {
-  // Point positions are copied from the design.
-  const points = [156, 146, 130, 118, 104, 84].map((y, i) => ({
-    x: 60 + i * 72,
-    y,
-  }));
-  const line = points.map((p) => `${p.x},${p.y}`).join(" ");
-
-  return (
-    <svg
-      viewBox="0 0 480 220"
-      role="img"
-      aria-label="Readiness rising from 22 to 45 percent over six weeks"
-      className="mt-3 block h-auto w-full fill-muted text-xs"
-    >
-      {[80, 60, 40, 20].map((v, i) => (
-        <g key={v}>
-          <line
-            x1="40"
-            x2="470"
-            y1={20 + i * 50}
-            y2={20 + i * 50}
-            className="stroke-line"
-          />
-          <text x="8" y={24 + i * 50}>
-            {v}%
-          </text>
-        </g>
-      ))}
-      <polygon points={`${line} 420,170 60,170`} className="fill-brand/10" />
-      <polyline
-        points={line}
-        fill="none"
-        strokeWidth="3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="stroke-brand"
-      />
-      {points.map((p, i) => (
-        <g key={p.x}>
-          <circle
-            cx={p.x}
-            cy={p.y}
-            r="5"
-            strokeWidth="3"
-            className="fill-white stroke-brand"
-          />
-          <text x={p.x} y="198" textAnchor="middle">
-            W{i + 1}
-          </text>
-        </g>
-      ))}
-      <text x="420" y="70" textAnchor="middle" className="fill-brand font-semibold">
-        45%
-      </text>
-    </svg>
   );
 }

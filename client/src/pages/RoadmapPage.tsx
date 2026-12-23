@@ -1,30 +1,23 @@
 import { useState, type CSSProperties } from "react";
-import { Bell, Page, PageHeader } from "../components/ui/app";
+import { Bell, Page, PageHeader, Toast } from "../components/ui/app";
+import { LoadError, Loading, NoCareer } from "../components/ui/state";
+import { useToast } from "../components/ui/useToast";
+import { api } from "../lib/api";
+import { isNoCareer, useApi } from "../lib/useApi";
 
 type Status = "done" | "current" | "todo";
+type ApiStatus = "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
+type Item = {
+  id: number;
+  order: number;
+  title: string;
+  description: string | null;
+  status: ApiStatus;
+  estimatedHours: number | null;
+};
+type Roadmap = { career: { name: string }; items: Item[] };
 
-const steps = [
-  {
-    title: "HTML Fundamentals",
-    duration: "2 weeks",
-    topics: ["HTML Structure", "Forms and Elements"],
-  },
-  {
-    title: "CSS Fundamentals",
-    duration: "3 weeks",
-    topics: ["Flexbox and Grid", "Responsive Design"],
-  },
-  {
-    title: "JavaScript",
-    duration: "6 weeks",
-    topics: ["Variables and Functions", "DOM Manipulation"],
-  },
-  {
-    title: "React",
-    duration: "5 weeks",
-    topics: ["Components and Props", "Hooks and State"],
-  },
-];
+const fromApi: Record<ApiStatus, Status> = { NOT_STARTED: "todo", IN_PROGRESS: "current", COMPLETED: "done" };
 
 const styles = {
   done: {
@@ -57,34 +50,51 @@ const styles = {
   },
 };
 
-/** Completing the current step moves "current" to the first step not started. */
-function advance(statuses: Status[], i: number) {
-  if (statuses[i] === "todo") return statuses.with(i, "current");
-  const next = statuses.with(i, "done");
-  const upcoming = next.indexOf("todo");
-  return upcoming === -1 || next.includes("current")
-    ? next
-    : next.with(upcoming, "current");
-}
-
 export default function RoadmapPage() {
-  const [statuses, setStatuses] = useState<Status[]>([
-    "done",
-    "done",
-    "current",
-    "todo",
-  ]);
-  const done = statuses.filter((s) => s === "done").length;
-  const percent = Math.round((done / steps.length) * 100);
+  const { data, error, loading, reload } = useApi<{ roadmap: Roadmap }>("/api/me/roadmap");
+  // Statuses changed on this page, until the next load returns them from the API.
+  const [changed, setChanged] = useState<Record<number, ApiStatus>>({});
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [message, notify] = useToast();
+
+  const header = (
+    <PageHeader
+      title="Learning roadmap"
+      lead="Follow these steps in order to reach your goal."
+    >
+      <Bell />
+    </PageHeader>
+  );
+  if (loading || error || !data) {
+    return (
+      <Page width="max-w-[900px]">
+        {header}
+        {loading && <Loading />}
+        {isNoCareer(error) ? <NoCareer /> : error && <LoadError error={error} onRetry={reload} />}
+      </Page>
+    );
+  }
+
+  const { roadmap } = data;
+  const steps = roadmap.items.map((item) => ({ ...item, status: fromApi[changed[item.id] ?? item.status] }));
+  const done = steps.filter((s) => s.status === "done").length;
+  const percent = steps.length ? Math.round((done / steps.length) * 100) : 0;
+
+  async function move(id: number, to: ApiStatus) {
+    setBusyId(id);
+    try {
+      await api(`/api/me/roadmap/items/${id}`, "PATCH", { status: to });
+      setChanged((c) => ({ ...c, [id]: to }));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not update this step.");
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   return (
     <Page width="max-w-[900px]">
-      <PageHeader
-        title="Learning roadmap"
-        lead="Follow these steps in order to reach your goal."
-      >
-        <Bell />
-      </PageHeader>
+      {header}
 
       <section
         aria-label="Roadmap summary"
@@ -94,8 +104,8 @@ export default function RoadmapPage() {
         <div className="relative">
           <div className="mb-6 flex flex-wrap gap-6 min-[761px]:gap-10">
             {[
-              ["Career goal", "Frontend Developer"],
-              ["Estimated duration", "4 months"],
+              ["Career goal", roadmap.career.name],
+              ["Steps to complete", String(steps.length)],
             ].map(([label, value]) => (
               <div key={label}>
                 <small className="block text-sm text-slate-400">{label}</small>
@@ -124,13 +134,18 @@ export default function RoadmapPage() {
       </section>
 
       <h2 className="mb-4 text-lg font-semibold">Your learning journey</h2>
+      {steps.length === 0 && (
+        <p className="rounded-2xl border border-line bg-white px-6 py-10 text-center text-muted">
+          Your roadmap is empty because you already meet every requirement for this career.
+        </p>
+      )}
       <ol>
         {steps.map((step, i) => {
-          const status = statuses[i];
+          const status = step.status;
           const s = styles[status];
           return (
             <li
-              key={step.title}
+              key={step.id}
               className={`relative grid grid-cols-[36px_1fr] gap-3 pb-5 before:absolute before:-bottom-1 before:left-[17px] before:top-9 before:w-0.5 last:pb-0 last:before:hidden min-[761px]:grid-cols-[44px_1fr] min-[761px]:gap-4 min-[761px]:before:left-[21px] min-[761px]:before:top-11 ${s.line}`}
             >
               <div
@@ -149,12 +164,14 @@ export default function RoadmapPage() {
                     </span>
                     {step.title}
                   </h3>
-                  <span className="whitespace-nowrap text-sm text-muted">
-                    {step.duration}
-                  </span>
+                  {step.estimatedHours && (
+                    <span className="whitespace-nowrap text-sm text-muted">
+                      {step.estimatedHours} hours
+                    </span>
+                  )}
                 </div>
                 <ul className="mb-[18px] grid gap-1.5">
-                  {step.topics.map((t) => (
+                  {(step.description ? [step.description] : []).map((t) => (
                     <li
                       key={t}
                       className="flex items-center gap-2.5 text-muted"
@@ -169,8 +186,8 @@ export default function RoadmapPage() {
                 </ul>
                 <button
                   type="button"
-                  disabled={status === "done"}
-                  onClick={() => setStatuses(advance(statuses, i))}
+                  disabled={status === "done" || busyId === step.id}
+                  onClick={() => move(step.id, status === "todo" ? "IN_PROGRESS" : "COMPLETED")}
                   className={`h-[42px] rounded-[10px] border px-5 text-[15px] font-semibold transition ${s.button}`}
                 >
                   {s.action}
@@ -180,7 +197,7 @@ export default function RoadmapPage() {
           );
         })}
       </ol>
-      {done === steps.length && (
+      {steps.length > 0 && done === steps.length && (
         <p
           role="status"
           className="mt-6 rounded-xl bg-green-100 px-5 py-4 text-center font-semibold text-success"
@@ -188,6 +205,7 @@ export default function RoadmapPage() {
           You finished the roadmap. Check your skills and run a new analysis.
         </p>
       )}
+      <Toast message={message} />
     </Page>
   );
 }

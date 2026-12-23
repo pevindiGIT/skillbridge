@@ -7,6 +7,8 @@ import {
   submitClass,
 } from "../components/ui/formStyles";
 import { collectErrors, isEmail } from "../components/ui/validate";
+import { api, ApiError, setToken } from "../lib/api";
+import { saveExtras } from "../lib/profileExtras";
 
 const years = ["2026", "2027", "2028", "2029", "2030", "2031", "Other"];
 const meterColors = ["bg-error", "bg-amber-500", "bg-brand-blue", "bg-success"];
@@ -27,10 +29,13 @@ export default function RegisterPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const navigate = useNavigate();
   const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [serverError, setServerError] = useState("");
   const score = strength(password);
 
-  function onSubmit(e: FormEvent<HTMLFormElement>) {
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const data = new FormData(e.currentTarget);
     const value = (name: string) => String(data.get(name) ?? "");
     const confirm = value("confirm");
@@ -45,8 +50,33 @@ export default function RegisterPage() {
       terms: !data.has("terms") && "You need to accept the terms to continue.",
     });
     setErrors(found);
-    // shortcut: no authentication, replace with the API call once a backend exists.
-    if (Object.keys(found).length === 0) navigate("/dashboard");
+    if (Object.keys(found).length > 0) return;
+
+    // university, degree and year are not sent: the backend has no fields for them. They are kept in this browser for the Profile page.
+    const email = value("email").trim();
+    setBusy(true);
+    setServerError("");
+    try {
+      await api("/api/auth/register", "POST", { name: value("fullName").trim(), email, password });
+    } catch (err) {
+      setBusy(false);
+      if (err instanceof ApiError && err.status === 409) setErrors({ email: "This email is already registered." });
+      else if (err instanceof ApiError && err.status === 400 && /email/i.test(err.message))
+        setErrors({ email: err.message });
+      else if (err instanceof ApiError && err.status === 400 && /password/i.test(err.message))
+        setErrors({ password: err.message });
+      else setServerError(err instanceof Error ? err.message : "Registration failed.");
+      return;
+    }
+    try {
+      const { token } = await api<{ token: string }>("/api/auth/login", "POST", { email, password });
+      setToken(token);
+      saveExtras(email, { uni: value("university").trim(), deg: value("degree").trim(), year: value("year"), about: "" });
+      navigate("/dashboard");
+    } catch {
+      // Account exists but auto-login failed: let the user log in by hand.
+      navigate("/login");
+    }
   }
 
   return (
@@ -143,8 +173,17 @@ export default function RegisterPage() {
           </div>
         </div>
 
-        <button type="submit" className={`${submitClass} mt-6`}>
-          Create account
+        {serverError && (
+          <p role="alert" className="mt-4 text-sm font-medium text-error">
+            {serverError}
+          </p>
+        )}
+        <button
+          type="submit"
+          disabled={busy}
+          className={`${submitClass} mt-6 disabled:cursor-not-allowed disabled:opacity-60`}
+        >
+          {busy ? "Creating account…" : "Create account"}
         </button>
       </form>
 

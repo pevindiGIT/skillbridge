@@ -1,100 +1,97 @@
 import { Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Bell, Page, PageHeader } from "../components/ui/app";
+import { Bell, Page, PageHeader, Toast } from "../components/ui/app";
 import { SelectField } from "../components/ui/form";
 import { inputClass } from "../components/ui/formStyles";
+import { LoadError, Loading, NoCareer } from "../components/ui/state";
+import { useToast } from "../components/ui/useToast";
+import { api } from "../lib/api";
+import { isNoCareer, useApi } from "../lib/useApi";
 
-const projects = [
-  {
-    name: "Personal Portfolio",
-    text: "Build a site that introduces you, shows your work and how to contact you.",
-    skills: ["HTML", "CSS"],
-    level: "Beginner",
-    time: "1 to 2 weeks",
-    color: "bg-brand",
-    icon: "◧",
-    practise: [
-      "Semantic page structure",
-      "Layout with Flexbox",
-      "Responsive design for phones",
-    ],
-  },
-  {
-    name: "To-do List Application",
-    text: "Create a task list where you can add, complete and delete tasks.",
-    skills: ["JavaScript"],
-    level: "Beginner",
-    time: "1 week",
-    color: "bg-success",
-    icon: "✓",
-    practise: [
-      "DOM manipulation",
-      "Handling events",
-      "Saving data in the browser",
-    ],
-  },
-  {
-    name: "Weather App",
-    text: "Show the weather for any city by fetching data from a public weather API.",
-    skills: ["JavaScript", "API"],
-    level: "Intermediate",
-    time: "2 weeks",
-    color: "bg-brand-blue",
-    icon: "☁",
-    practise: [
-      "Fetching data with async code",
-      "Handling loading and error states",
-      "Showing API data in the UI",
-    ],
-  },
-  {
-    name: "E-commerce UI",
-    text: "Design a shop front with a product list, product page and cart.",
-    skills: ["React", "CSS"],
-    level: "Intermediate",
-    time: "3 to 4 weeks",
-    color: "bg-brand",
-    icon: "▤",
-    practise: ["Components and props", "State with hooks", "Building a cart"],
-  },
-];
+type Difficulty = "BEGINNER" | "INTERMEDIATE" | "ADVANCED";
+type Status = "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
+type Project = {
+  id: number;
+  title: string;
+  description: string;
+  difficulty: Difficulty;
+  estimatedHours: number | null;
+  status: Status;
+  onRoadmap: boolean;
+};
 
-type Project = (typeof projects)[number];
-
+const difficultyNames: Record<Difficulty, string> = {
+  BEGINNER: "Beginner",
+  INTERMEDIATE: "Intermediate",
+  ADVANCED: "Advanced",
+};
 const levelStyles: Record<string, string> = {
   Beginner: "bg-green-100 text-success",
   Intermediate: "bg-blue-100 text-brand-blue",
+  Advanced: "bg-amber-100 text-amber-700",
+};
+const colors: Record<Difficulty, string> = {
+  BEGINNER: "bg-success",
+  INTERMEDIATE: "bg-brand-blue",
+  ADVANCED: "bg-brand",
 };
 
 const primary =
   "h-11 cursor-pointer rounded-[10px] bg-brand px-5 font-semibold text-white transition-colors hover:bg-[#4338ca]";
 
-function Tags({ skills }: { skills: string[] }) {
+function Tags({ project: p }: { project: Project }) {
+  if (!p.onRoadmap && p.status !== "IN_PROGRESS") return null;
   return (
     <div className="mb-3 flex flex-wrap gap-1.5">
-      {skills.map((s) => (
-        <span
-          key={s}
-          className="rounded-full bg-indigo-50 px-3 py-0.5 text-[13px] font-medium text-brand"
-        >
-          {s}
+      {p.onRoadmap && (
+        <span className="rounded-full bg-indigo-50 px-3 py-0.5 text-[13px] font-medium text-brand">
+          On your roadmap
         </span>
-      ))}
+      )}
+      {p.status === "IN_PROGRESS" && (
+        <span className="rounded-full bg-amber-100 px-3 py-0.5 text-[13px] font-medium text-amber-700">
+          In progress
+        </span>
+      )}
     </div>
   );
 }
 
 export default function ProjectsPage() {
+  const { data, error, loading, reload } = useApi<{ projects: Project[] }>("/api/me/projects/recommendations");
   const [query, setQuery] = useState("");
   const [level, setLevel] = useState("");
-  const [open, setOpen] = useState<Project | null>(null);
+  const [openId, setOpenId] = useState<number | null>(null);
+  // Statuses changed on this page, until the next load returns them from the API.
+  const [changed, setChanged] = useState<Record<number, Status>>({});
+  const [busy, setBusy] = useState(false);
+  const [message, notify] = useToast();
+
+  const projects = (data?.projects ?? [])
+    .map((p) => ({ ...p, status: changed[p.id] ?? p.status }))
+    .filter((p) => p.status !== "COMPLETED");
+  const open = projects.find((p) => p.id === openId) ?? null;
 
   const term = query.trim().toLowerCase();
   const shown = projects.filter(
     (p) =>
-      (!level || p.level === level) &&
-      [p.name, p.text, ...p.skills].join(" ").toLowerCase().includes(term),
+      (!level || difficultyNames[p.difficulty] === level) &&
+      `${p.title} ${p.description}`.toLowerCase().includes(term),
   );
+
+  async function setStatus(p: Project, status: Status) {
+    setBusy(true);
+    try {
+      await api(`/api/me/projects/${p.id}`, "PUT", { status });
+      setChanged((c) => ({ ...c, [p.id]: status }));
+      if (status === "COMPLETED") setOpenId(null);
+      notify(status === "COMPLETED" ? `${p.title} completed` : `${p.title} started`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not update the project.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <Page width="max-w-[1000px]">
@@ -104,7 +101,10 @@ export default function ProjectsPage() {
       >
         <Bell />
       </PageHeader>
-
+      {loading && <Loading />}
+      {isNoCareer(error) ? <NoCareer /> : error && <LoadError error={error} onRetry={reload} />}
+      {data && (
+        <>
       <section
         aria-label="Search and filters"
         className="mb-2 flex flex-col gap-4 rounded-2xl border border-line bg-white px-6 py-5 min-[761px]:flex-row min-[761px]:items-end"
@@ -130,7 +130,7 @@ export default function ProjectsPage() {
             label="Difficulty"
             name="difficulty"
             placeholder="All"
-            options={Object.keys(levelStyles)}
+            options={Object.values(difficultyNames)}
             value={level}
             onChange={(e) => setLevel(e.target.value)}
           />
@@ -147,29 +147,29 @@ export default function ProjectsPage() {
       <div className="grid gap-5 min-[761px]:grid-cols-2">
         {shown.map((p) => (
           <article
-            key={p.name}
+            key={p.id}
             className="flex flex-col rounded-2xl border border-line bg-white p-6 transition hover:-translate-y-[3px] hover:border-brand"
           >
             <div
               aria-hidden="true"
-              className={`mb-3.5 grid size-[42px] place-items-center rounded-xl text-[19px] text-white ${p.color}`}
+              className={`mb-3.5 grid size-[42px] place-items-center rounded-xl text-[19px] text-white ${colors[p.difficulty]}`}
             >
-              {p.icon}
+              ❐
             </div>
             <h3 className="mb-1.5 text-2xl font-semibold leading-[1.2]">
-              {p.name}
+              {p.title}
             </h3>
-            <Tags skills={p.skills} />
+            <Tags project={p} />
             <div className="mb-5 flex-1">
               <span
-                className={`inline-block rounded-full px-3 py-0.5 text-[13px] font-semibold ${levelStyles[p.level]}`}
+                className={`inline-block rounded-full px-3 py-0.5 text-[13px] font-semibold ${levelStyles[difficultyNames[p.difficulty]]}`}
               >
-                {p.level}
+                {difficultyNames[p.difficulty]}
               </span>
             </div>
             <button
               type="button"
-              onClick={() => setOpen(p)}
+              onClick={() => setOpenId(p.id)}
               className={primary}
             >
               View details
@@ -179,11 +179,23 @@ export default function ProjectsPage() {
       </div>
       {shown.length === 0 && (
         <p className="py-12 text-center text-muted">
-          No projects match your search. Try another keyword or difficulty.
+          {projects.length === 0
+            ? "No recommended projects right now. Finished projects are listed on the Progress page."
+            : "No projects match your search. Try another keyword or difficulty."}
         </p>
       )}
 
-      {open && <ProjectDialog project={open} onClose={() => setOpen(null)} />}
+      {open && (
+        <ProjectDialog
+          project={open}
+          busy={busy}
+          onAction={() => setStatus(open, open.status === "IN_PROGRESS" ? "COMPLETED" : "IN_PROGRESS")}
+          onClose={() => setOpenId(null)}
+        />
+      )}
+        </>
+      )}
+      <Toast message={message} />
     </Page>
   );
 }
@@ -191,13 +203,16 @@ export default function ProjectsPage() {
 /** Native modal dialog: Escape, focus trapping and focus return come free. */
 function ProjectDialog({
   project: p,
+  busy,
+  onAction,
   onClose,
 }: {
   project: Project;
+  busy: boolean;
+  onAction: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [started, setStarted] = useState(false);
   const close = () => ref.current?.close();
 
   useEffect(() => {
@@ -223,32 +238,27 @@ function ProjectDialog({
           ✕
         </button>
         <h3 id="project-title" className="mb-1.5 pr-10 text-2xl font-bold">
-          {p.name}
+          {p.title}
         </h3>
-        <p className="mb-3.5 text-muted">{p.text}</p>
-        <Tags skills={p.skills} />
-        <h4 className="mb-2 mt-5 font-bold">What you will practise</h4>
-        <ul className="list-disc space-y-1 pl-5 text-muted">
-          {p.practise.map((item) => (
-            <li key={item}>{item}</li>
-          ))}
-        </ul>
+        <p className="mb-3.5 text-muted">{p.description}</p>
+        <Tags project={p} />
         <dl className="mt-4 flex gap-6 font-bold">
           <div>
             <dt className="text-sm font-normal text-muted">Level</dt>
-            <dd>{p.level}</dd>
+            <dd>{difficultyNames[p.difficulty]}</dd>
           </div>
           <div>
             <dt className="text-sm font-normal text-muted">Estimated time</dt>
-            <dd>{p.time}</dd>
+            <dd>{p.estimatedHours ? `${p.estimatedHours} hours` : "Not set"}</dd>
           </div>
         </dl>
         <button
           type="button"
-          onClick={() => setStarted(true)}
-          className={`${primary} mt-6 w-full`}
+          onClick={onAction}
+          disabled={busy}
+          className={`${primary} mt-6 w-full disabled:cursor-not-allowed disabled:opacity-60`}
         >
-          {started ? "Project started ✓" : "Start project"}
+          {busy ? "Saving…" : p.status === "IN_PROGRESS" ? "Mark as completed" : "Start project"}
         </button>
       </div>
     </dialog>

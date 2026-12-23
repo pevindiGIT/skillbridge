@@ -13,13 +13,16 @@ import {
   submitClass,
 } from "../components/ui/formStyles";
 import { collectErrors, isEmail } from "../components/ui/validate";
+import { api, setToken } from "../lib/api";
 
 export default function LoginPage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const navigate = useNavigate();
   const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [serverError, setServerError] = useState("");
 
-  function onSubmit(e: FormEvent<HTMLFormElement>) {
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
     const found = collectErrors(e.currentTarget, {
@@ -28,8 +31,21 @@ export default function LoginPage() {
       password: !data.get("password") && "Enter your password.",
     });
     setErrors(found);
-    // shortcut: no authentication, replace with the API call once a backend exists.
-    if (Object.keys(found).length === 0) navigate("/dashboard");
+    if (Object.keys(found).length > 0) return;
+    setBusy(true);
+    setServerError("");
+    try {
+      const { token } = await api<{ token: string }>("/api/auth/login", "POST", {
+        email: String(data.get("email")).trim(),
+        password: String(data.get("password")),
+      });
+      setToken(token);
+      navigate("/dashboard");
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : "Login failed.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -96,8 +112,17 @@ export default function LoginPage() {
           </a>
         </div>
 
-        <button type="submit" className={submitClass}>
-          Login
+        {serverError && (
+          <p role="alert" className="mb-4 text-sm font-medium text-error">
+            {serverError}
+          </p>
+        )}
+        <button
+          type="submit"
+          disabled={busy}
+          className={`${submitClass} disabled:cursor-not-allowed disabled:opacity-60`}
+        >
+          {busy ? "Logging in…" : "Login"}
         </button>
       </form>
 

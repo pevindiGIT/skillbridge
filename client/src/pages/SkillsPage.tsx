@@ -1,63 +1,53 @@
 import { Search } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Bell, Page, PageHeader, Toast } from "../components/ui/app";
-import { Field, SelectField } from "../components/ui/form";
+import { SelectField } from "../components/ui/form";
 import { inputClass } from "../components/ui/formStyles";
+import { LoadError, Loading } from "../components/ui/state";
 import { useToast } from "../components/ui/useToast";
 import { collectErrors } from "../components/ui/validate";
-
-const categories = [
-  "Frontend",
-  "Backend",
-  "Database",
-  "Tools",
-  "Testing",
-  "Other",
-];
+import { api, ApiError } from "../lib/api";
+import { levelNames } from "../lib/levels";
+import { useApi } from "../lib/useApi";
 
 const levelStyles: Record<string, string> = {
+  "Not learned": "bg-slate-100 text-muted",
   Beginner: "bg-slate-100 text-muted",
   Basic: "bg-blue-100 text-brand-blue",
   Intermediate: "bg-indigo-50 text-brand",
   Advanced: "bg-green-100 text-success",
 };
+// Levels 1 to 4 can be picked; 0 (not learned) only shows if a skill sits at it.
+const pickable = levelNames.slice(1);
 
-type Skill = {
-  id: number;
-  name: string;
-  category: string;
-  level: string;
-  experience: string;
-};
-
-const initialSkills: Skill[] = [
-  ["HTML", "Frontend", "Advanced", "2 years"],
-  ["CSS", "Frontend", "Basic", "1 year"],
-  ["JavaScript", "Frontend", "Basic", "1 year"],
-  ["React", "Frontend", "Beginner", "3 months"],
-  ["Git", "Tools", "Intermediate", "1 year"],
-].map(([name, category, level, experience], id) => ({
-  id,
-  name,
-  category,
-  level,
-  experience,
-}));
+type CatalogSkill = { id: number; name: string; category: string | null };
+type UserSkill = { level: number; skill: CatalogSkill };
 
 const mini =
   "h-[34px] cursor-pointer rounded-lg border px-3.5 text-sm font-medium transition-colors";
 
 export default function SkillsPage() {
-  const [skills, setSkills] = useState(initialSkills);
+  const catalog = useApi<{ skills: CatalogSkill[] }>("/api/skills");
+  const mine = useApi<{ skills: UserSkill[] }>("/api/me/skills");
   const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<Skill | null>(null);
-  // Changes on every reset so the form remounts with fresh default values.
-  const [formKey, setFormKey] = useState(0);
+  const [editing, setEditing] = useState<UserSkill | null>(null);
+  const [category, setCategory] = useState("");
+  const [skillName, setSkillName] = useState("");
+  const [level, setLevel] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [confirmId, setConfirmId] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const [message, notify] = useToast();
   const formCard = useRef<HTMLElement>(null);
-  const nextId = useRef(initialSkills.length);
+
+  const all = catalog.data?.skills ?? [];
+  const owned = mine.data?.skills ?? [];
+  const ownedIds = new Set(owned.map((o) => o.skill.id));
+  const categories = [...new Set(all.map((s) => s.category).filter((c): c is string => !!c))].sort();
+  // A skill can be added once, so owned ones leave the list unless it is being edited.
+  const choices = all.filter((s) => (!category || s.category === category) && !ownedIds.has(s.id));
+  const loading = catalog.loading || mine.loading;
+  const error = catalog.error ?? mine.error;
 
   // "Sure?" reverts to "Delete" after 3 seconds.
   useEffect(() => {
@@ -67,58 +57,64 @@ export default function SkillsPage() {
   }, [confirmId]);
 
   const term = query.trim().toLowerCase();
-  const shown = skills.filter((s) =>
-    `${s.name} ${s.category}`.toLowerCase().includes(term),
+  const shown = owned.filter((s) =>
+    `${s.skill.name} ${s.skill.category ?? ""}`.toLowerCase().includes(term),
   );
 
   function goToForm() {
     formCard.current?.scrollIntoView({ behavior: "smooth" });
-    // Wait for a remounted form before focusing its first field.
     requestAnimationFrame(() =>
-      formCard.current?.querySelector("input")?.focus({ preventScroll: true }),
+      formCard.current?.querySelector("select")?.focus({ preventScroll: true }),
     );
   }
 
-  function reset(skill: Skill | null = null) {
+  function reset(skill: UserSkill | null = null) {
     setEditing(skill);
     setErrors({});
-    setFormKey((k) => k + 1);
+    setCategory(skill?.skill.category ?? "");
+    setSkillName(skill?.skill.name ?? "");
+    setLevel(skill ? levelNames[skill.level] : "");
   }
 
-  function onDelete(skill: Skill) {
-    if (confirmId !== skill.id) return setConfirmId(skill.id);
-    setSkills(skills.filter((s) => s.id !== skill.id));
+  async function onDelete(s: UserSkill) {
+    if (confirmId !== s.skill.id) return setConfirmId(s.skill.id);
     setConfirmId(null);
-    if (editing?.id === skill.id) reset();
-    notify(`${skill.name} deleted`);
+    try {
+      await api(`/api/me/skills/${s.skill.id}`, "DELETE");
+      if (editing?.skill.id === s.skill.id) reset();
+      notify(`${s.skill.name} deleted`);
+      mine.reload();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not delete the skill.");
+    }
   }
 
-  function onSubmit(e: FormEvent<HTMLFormElement>) {
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const data = new FormData(e.currentTarget);
-    const value = (key: string) => String(data.get(key) ?? "").trim();
+    if (busy) return;
+    const target = editing?.skill ?? all.find((s) => s.name === skillName);
     const found = collectErrors(e.currentTarget, {
-      skillName: !value("skillName") && "Enter a skill name.",
-      category: !value("category") && "Select a category.",
-      level: !value("level") && "Select a level.",
+      skill: !target && "Select a skill.",
+      level: !level && "Select a level.",
     });
-    if (Object.keys(found).length) return setErrors(found);
+    setErrors(found);
+    if (!target || Object.keys(found).length) return;
 
-    const skill = {
-      id: editing?.id ?? nextId.current++,
-      name: value("skillName"),
-      category: value("category"),
-      level: value("level"),
-      experience: value("experience"),
-    };
-    setSkills(
-      editing
-        ? skills.map((s) => (s.id === skill.id ? skill : s))
-        : [...skills, skill],
-    );
-    notify(`${skill.name} ${editing ? "updated" : "added"}`);
-    setQuery("");
-    reset();
+    setBusy(true);
+    const value = levelNames.indexOf(level);
+    try {
+      if (editing) await api(`/api/me/skills/${target.id}`, "PATCH", { level: value });
+      else await api("/api/me/skills", "POST", { skillId: target.id, level: value });
+      notify(`${target.name} ${editing ? "updated" : "added"}`);
+      setQuery("");
+      reset();
+      mine.reload();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) setErrors({ skill: "You already added this skill." });
+      else notify(err instanceof Error ? err.message : "Could not save the skill.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -177,28 +173,27 @@ export default function SkillsPage() {
             <tbody>
               {shown.map((s) => (
                 <tr
-                  key={s.id}
-                  className={`border-b border-line transition-colors last:border-0 ${editing?.id === s.id ? "bg-indigo-50" : "hover:bg-[#f8faff]"}`}
+                  key={s.skill.id}
+                  className={`border-b border-line transition-colors last:border-0 ${editing?.skill.id === s.skill.id ? "bg-indigo-50" : "hover:bg-[#f8faff]"}`}
                 >
                   <td className="px-6 py-3.5 font-semibold">
-                    {s.name}
+                    {s.skill.name}
                     <span className="block text-sm font-normal text-muted">
-                      {s.category}
-                      {s.experience && ` · ${s.experience}`}
+                      {s.skill.category}
                     </span>
                   </td>
                   <td className="px-6 py-3.5">
                     <span
-                      className={`inline-block rounded-full px-3 py-0.5 text-[13px] font-semibold ${levelStyles[s.level]}`}
+                      className={`inline-block rounded-full px-3 py-0.5 text-[13px] font-semibold ${levelStyles[levelNames[s.level]]}`}
                     >
-                      {s.level}
+                      {levelNames[s.level]}
                     </span>
                   </td>
                   <td className="px-6 py-3.5">
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        aria-label={`Edit ${s.name}`}
+                        aria-label={`Edit ${s.skill.name}`}
                         onClick={() => {
                           setConfirmId(null);
                           reset(s);
@@ -211,14 +206,14 @@ export default function SkillsPage() {
                       <button
                         type="button"
                         aria-label={
-                          confirmId === s.id
-                            ? `Confirm delete ${s.name}`
-                            : `Delete ${s.name}`
+                          confirmId === s.skill.id
+                            ? `Confirm delete ${s.skill.name}`
+                            : `Delete ${s.skill.name}`
                         }
                         onClick={() => onDelete(s)}
-                        className={`${mini} ${confirmId === s.id ? "border-error bg-error text-white" : "border-line bg-white hover:border-error hover:text-error"}`}
+                        className={`${mini} ${confirmId === s.skill.id ? "border-error bg-error text-white" : "border-line bg-white hover:border-error hover:text-error"}`}
                       >
-                        {confirmId === s.id ? "Sure?" : "Delete"}
+                        {confirmId === s.skill.id ? "Sure?" : "Delete"}
                       </button>
                     </div>
                   </td>
@@ -227,9 +222,11 @@ export default function SkillsPage() {
             </tbody>
           </table>
         </div>
-        {shown.length === 0 && (
+        {loading && <Loading />}
+        {error && <LoadError error={error} onRetry={() => (catalog.error ? catalog.reload() : mine.reload())} />}
+        {!loading && !error && shown.length === 0 && (
           <p className="px-6 py-9 text-center text-muted">
-            No skills found. Add your first skill below.
+            {owned.length === 0 ? "You have not added any skills yet. Add your first skill below." : "No skills match your search."}
           </p>
         )}
       </section>
@@ -245,44 +242,39 @@ export default function SkillsPage() {
         <p className="mb-6 text-sm text-muted">
           Tell us what you know so we can find your gaps.
         </p>
-        <form
-          key={formKey}
-          onSubmit={onSubmit}
-          noValidate
-          className="space-y-[18px]"
-        >
-          <Field
-            label="Skill name"
-            name="skillName"
-            placeholder="e.g. Spring Boot"
-            autoComplete="off"
-            defaultValue={editing?.name}
-            error={errors.skillName}
-          />
+        <form onSubmit={onSubmit} noValidate className="space-y-[18px]">
           <div className="grid gap-[18px] min-[761px]:grid-cols-2 min-[761px]:gap-4">
             <SelectField
               label="Category"
               name="category"
-              placeholder="Select category"
+              placeholder="All categories"
               options={categories}
-              defaultValue={editing?.category ?? ""}
-              error={errors.category}
+              value={category}
+              disabled={!!editing}
+              onChange={(e) => {
+                setCategory(e.target.value);
+                setSkillName("");
+              }}
             />
             <SelectField
-              label="Proficiency level"
-              name="level"
-              placeholder="Select level"
-              options={Object.keys(levelStyles)}
-              defaultValue={editing?.level ?? ""}
-              error={errors.level}
+              label="Skill"
+              name="skill"
+              placeholder="Select skill"
+              options={editing ? [editing.skill.name] : choices.map((c) => c.name)}
+              value={skillName}
+              disabled={!!editing}
+              onChange={(e) => setSkillName(e.target.value)}
+              error={errors.skill}
             />
           </div>
-          <Field
-            label="Experience"
-            name="experience"
-            placeholder="e.g. 1 year, two university projects"
-            autoComplete="off"
-            defaultValue={editing?.experience}
+          <SelectField
+            label="Proficiency level"
+            name="level"
+            placeholder="Select level"
+            options={pickable}
+            value={level}
+            onChange={(e) => setLevel(e.target.value)}
+            error={errors.level}
           />
           <div className="flex justify-end gap-3 pt-2">
             {editing && (
@@ -296,9 +288,10 @@ export default function SkillsPage() {
             )}
             <button
               type="submit"
-              className="h-[46px] cursor-pointer rounded-[10px] bg-brand px-5 text-[15px] font-semibold text-white transition hover:-translate-y-px hover:bg-[#4338ca]"
+              disabled={busy}
+              className="h-[46px] cursor-pointer rounded-[10px] bg-brand px-5 text-[15px] font-semibold text-white transition hover:-translate-y-px hover:bg-[#4338ca] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {editing ? "Update skill" : "Save skill"}
+              {busy ? "Saving…" : editing ? "Update skill" : "Save skill"}
             </button>
           </div>
         </form>

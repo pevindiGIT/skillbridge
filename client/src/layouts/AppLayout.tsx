@@ -1,6 +1,8 @@
-import { useState } from "react";
-import { NavLink, Outlet, ScrollRestoration } from "react-router";
+import { useEffect, useState } from "react";
+import { Navigate, NavLink, Outlet, ScrollRestoration } from "react-router";
 import { LogoMark } from "../components/ui/icons";
+import { api, ApiError, getToken } from "../lib/api";
+import { loadExtras } from "../lib/profileExtras";
 import type { Profile, ProfileContext } from "../components/ui/useProfile";
 
 /** Items without `to` have no page yet. A null entry draws a separator. */
@@ -21,21 +23,41 @@ const nav: ({ icon: string; label: string; to?: string } | null)[] = [
 const item =
   "flex items-center gap-3 whitespace-nowrap rounded-[10px] px-3 py-2.5 text-[15px] font-medium transition-colors";
 
-// shortcut: in-memory profile, lost on reload; load from the API once a backend exists.
-const initialProfile: Profile = {
-  name: "Student Name",
-  email: "student@email.com",
-  uni: "University of Colombo",
-  deg: "BSc in Information Systems",
-  year: "2027",
-  about:
-    "Final-year student who enjoys building web apps and wants to become a frontend developer.",
-  photo: "",
-};
+const initialProfile: Profile = { name: "", email: "", uni: "", deg: "", year: "", about: "", photo: "" };
 
 export default function AppLayout() {
-  const [profile, setProfile] = useState(initialProfile);
+  const [profile, setProfile] = useState<Profile>(initialProfile);
+  const [loaded, setLoaded] = useState(!getToken());
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const firstName = profile.name.split(" ")[0];
+
+  useEffect(() => {
+    if (!getToken()) return;
+    let cancelled = false;
+    api<{ profile: { name: string | null; email: string } }>("/api/me/profile")
+      .then(({ profile: p }) => {
+        if (cancelled) return;
+        setProfile((cur) => ({ ...cur, ...loadExtras(p.email), name: p.name ?? "", email: p.email }));
+        setLoadError("");
+        setLoaded(true);
+      })
+      .catch((e: unknown) => {
+        // api() already redirects to /login on 401, so skip the error screen.
+        if (cancelled || (e instanceof ApiError && e.status === 401)) return;
+        setLoadError(e instanceof ApiError ? e.message : "Could not load your profile.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt]);
+
+  if (!getToken()) return <Navigate to="/login" replace />;
+
+  const retry = () => {
+    setLoadError("");
+    setAttempt((n) => n + 1);
+  };
 
   return (
     <div className="grid min-h-screen grid-cols-1 content-start min-[761px]:grid-cols-[248px_1fr] min-[761px]:content-stretch">
@@ -100,7 +122,22 @@ export default function AppLayout() {
         </div>
       </aside>
 
-      <Outlet context={{ profile, setProfile } satisfies ProfileContext} />
+      {loadError ? (
+        <main className="grid place-content-center gap-4 p-8 text-center">
+          <p role="alert" className="text-slate-700">
+            {loadError}
+          </p>
+          <button
+            type="button"
+            onClick={retry}
+            className="mx-auto rounded-[10px] bg-brand px-5 py-2.5 font-semibold text-white"
+          >
+            Try again
+          </button>
+        </main>
+      ) : (
+        <Outlet context={{ profile, setProfile, loaded } satisfies ProfileContext} />
+      )}
       <ScrollRestoration />
     </div>
   );

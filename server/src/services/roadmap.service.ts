@@ -40,33 +40,76 @@ const roadmapSelect = {
   items: { select: itemSelect, orderBy: { order: "asc" } },
 } as const;
 
-// shortcut: roadmap is generated once per (user, career) from the gaps at that time and not refreshed; regenerate if gaps should be tracked.
+const describeGap = (skillName: string, current: number, required: number) =>
+  `Raise ${skillName} from level ${current} to level ${required}.`;
+
+/**
+ * Returns the roadmap for the user's target career, kept in step with their current skill gaps:
+ * new gaps get a step at the end, steps for gaps that closed are dropped unless already started,
+ * and the text of open steps shows the current level. The advisory lock makes concurrent first
+ * requests wait for each other, so a user never ends up with two roadmaps for one career.
+ */
 export async function getRoadmap(userId: number) {
   const careerId = await targetCareerId(userId);
-  const existing = await prisma.roadmap.findFirst({ where: { userId, careerId }, select: roadmapSelect });
-  if (existing) return withProgress(existing);
-
+  // Read before taking the lock: analyze() needs its own connection, and waiting requests each hold one.
   const { career, skillGaps } = await analyze(userId, careerId);
-  const created = await prisma.roadmap.create({
-    data: {
-      userId,
-      careerId,
-      title: `${career.name} roadmap`,
-      description: `Learning path generated from your skill gaps for ${career.name}.`,
-      items: {
-        create: skillGaps
-          .sort((a, b) => b.importance * b.gap - a.importance * a.gap)
-          .map((g, i) => ({
-            order: i + 1,
-            skillId: g.skill.id,
-            title: `Learn ${g.skill.name}`,
-            description: `Raise ${g.skill.name} from level ${g.currentLevel} to level ${g.requiredLevel}.`,
-          })),
-      },
-    },
-    select: roadmapSelect,
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${userId}::bigint)`;
+    const existing = await tx.roadmap.findFirst({
+      where: { userId, careerId },
+      select: { id: true, items: { select: { id: true, order: true, status: true, skillId: true } } },
+    });
+
+    if (!existing) {
+      await tx.roadmap.create({
+        data: {
+          userId,
+          careerId,
+          title: `${career.name} roadmap`,
+          description: `Learning path generated from your skill gaps for ${career.name}.`,
+          items: {
+            create: skillGaps.map((g, i) => ({
+              order: i + 1,
+              skillId: g.skill.id,
+              title: `Learn ${g.skill.name}`,
+              description: describeGap(g.skill.name, g.currentLevel, g.requiredLevel),
+            })),
+          },
+        },
+      });
+      return;
+    }
+
+    const gapBySkill = new Map(skillGaps.map((g) => [g.skill.id, g]));
+    const closed = existing.items.filter((i) => i.skillId !== null && !gapBySkill.has(i.skillId) && i.status === "NOT_STARTED");
+    if (closed.length) await tx.roadmapItem.deleteMany({ where: { id: { in: closed.map((i) => i.id) } } });
+
+    for (const item of existing.items) {
+      const gap = item.skillId === null ? undefined : gapBySkill.get(item.skillId);
+      if (gap && item.status !== "COMPLETED") {
+        await tx.roadmapItem.update({
+          where: { id: item.id },
+          data: { description: describeGap(gap.skill.name, gap.currentLevel, gap.requiredLevel) },
+        });
+      }
+    }
+
+    const covered = new Set(existing.items.map((i) => i.skillId));
+    let order = Math.max(0, ...existing.items.map((i) => i.order));
+    const added = skillGaps.filter((g) => !covered.has(g.skill.id));
+    if (added.length) {
+      await tx.roadmapItem.createMany({
+        data: added.map((g) => ({
+          roadmapId: existing.id,
+          order: ++order,
+          skillId: g.skill.id,
+          title: `Learn ${g.skill.name}`,
+          description: describeGap(g.skill.name, g.currentLevel, g.requiredLevel),
+        })),
+      });
+    }
   });
-  return withProgress(created);
+  return withProgress(await prisma.roadmap.findFirstOrThrow({ where: { userId, careerId }, select: roadmapSelect }));
 }
 
 export async function updateRoadmapItem(userId: number, itemId: number, status: RoadmapItemStatus) {

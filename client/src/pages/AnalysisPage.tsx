@@ -1,19 +1,24 @@
 import { Link } from "react-router";
 import { Bell, Page, PageHeader } from "../components/ui/app";
+import { LoadError, Loading, NoCareer } from "../components/ui/state";
+import { isNoCareer, useApi } from "../lib/useApi";
 
 const card = "rounded-2xl border border-line bg-white p-6";
 
-/** Levels run from 1 to 4. */
-const skills = [
-  { name: "HTML", current: 3, required: 3 },
-  { name: "CSS", current: 2, required: 3 },
-  { name: "JavaScript", current: 2, required: 4 },
-  { name: "React", current: 1, required: 3 },
-  { name: "Git", current: 2, required: 2 },
-];
-
-const have = skills.filter((s) => s.current >= s.required);
-const gaps = skills.filter((s) => s.current < s.required);
+type Row = {
+  skill: { id: number; name: string };
+  currentLevel: number;
+  requiredLevel: number;
+  importance: number;
+  gap: number;
+};
+type Analysis = {
+  career: { id: number; name: string };
+  readinessPercent: number;
+  currentSkills: Row[];
+  missingSkills: Row[];
+  skillGaps: Row[];
+};
 
 function Level({ value, color }: { value: number; color: string }) {
   return (
@@ -32,14 +37,36 @@ function Level({ value, color }: { value: number; color: string }) {
 }
 
 export default function AnalysisPage() {
+  const { data, error, loading, reload } = useApi<Analysis>("/api/me/analysis");
+  const header = (
+    <PageHeader
+      title="Skill gap analysis"
+      lead="See how your skills compare with your target career."
+    >
+      <Bell />
+    </PageHeader>
+  );
+  if (loading || error || !data) {
+    return (
+      <Page width="max-w-[1000px]">
+        {header}
+        {loading && <Loading />}
+        {isNoCareer(error) ? <NoCareer /> : error && <LoadError error={error} onRetry={reload} />}
+      </Page>
+    );
+  }
+
+  // Every skill the career needs: the ones you have plus the ones still at level 0.
+  const skills = [...data.currentSkills, ...data.missingSkills].sort(
+    (a, b) => b.importance - a.importance || a.skill.name.localeCompare(b.skill.name),
+  );
+  const have = skills.filter((s) => s.gap === 0);
+  const gaps = data.skillGaps;
+  const percent = data.readinessPercent;
+
   return (
     <Page width="max-w-[1000px]">
-      <PageHeader
-        title="Skill gap analysis"
-        lead="See how your skills compare with your target career."
-      >
-        <Bell />
-      </PageHeader>
+      {header}
 
       <section
         aria-labelledby="target"
@@ -52,7 +79,7 @@ export default function AnalysisPage() {
               Target career
             </p>
             <h3 className="mb-1.5 mt-1 text-[30px] font-bold leading-[1.2]">
-              Frontend Developer
+              {data.career.name}
             </h3>
             <Link
               to="/careers"
@@ -62,7 +89,7 @@ export default function AnalysisPage() {
             </Link>
           </div>
           <div className="min-[761px]:text-right">
-            <b className="block text-5xl font-bold leading-none">72%</b>
+            <b className="block text-5xl font-bold leading-none">{percent}%</b>
             <span className="text-sm text-slate-400">Career readiness</span>
           </div>
           <div
@@ -70,13 +97,18 @@ export default function AnalysisPage() {
             aria-label="Career readiness"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={72}
+            aria-valuenow={percent}
             className="h-2.5 overflow-hidden rounded-full bg-white/15 min-[761px]:col-span-2"
           >
-            <div className="h-full w-[72%] rounded-full bg-linear-to-r from-brand to-brand-blue" />
+            <div
+              style={{ width: `${percent}%` }}
+              className="h-full rounded-full bg-linear-to-r from-brand to-brand-blue"
+            />
           </div>
           <p className="text-sm text-slate-300 min-[761px]:col-span-2">
-            Improve {gaps.length} skills to become job-ready for this role.
+            {gaps.length === 0
+              ? "You meet every requirement for this role."
+              : `Improve ${gaps.length} ${gaps.length === 1 ? "skill" : "skills"} to become job-ready for this role.`}
           </p>
         </div>
       </section>
@@ -86,7 +118,7 @@ export default function AnalysisPage() {
           Skill comparison
         </h2>
         <p className="mb-4 text-sm text-muted">
-          Your level compared with what the role needs (1 to 4).
+          Your level compared with what the role needs (0 to 4).
         </p>
         <div className="-mx-6 overflow-x-auto">
           <table className="w-full min-w-[560px] border-collapse">
@@ -104,21 +136,21 @@ export default function AnalysisPage() {
             </thead>
             <tbody>
               {skills.map((s) => {
-                const gap = s.required - s.current;
+                const gap = s.gap;
                 return (
                   <tr
-                    key={s.name}
+                    key={s.skill.id}
                     className="border-b border-line last:border-0"
                   >
-                    <td className="px-6 py-3.5 font-semibold">{s.name}</td>
+                    <td className="px-6 py-3.5 font-semibold">{s.skill.name}</td>
                     <td className="px-6 py-3.5">
                       <Level
-                        value={s.current}
+                        value={s.currentLevel}
                         color={gap > 0 ? "bg-brand" : "bg-success"}
                       />
                     </td>
                     <td className="px-6 py-3.5">
-                      <Level value={s.required} color="bg-navy" />
+                      <Level value={s.requiredLevel} color="bg-navy" />
                     </td>
                     <td className="px-6 py-3.5">
                       <span
@@ -149,7 +181,7 @@ export default function AnalysisPage() {
           lead="You meet the required level."
           mark="✓"
           color="bg-success"
-          items={have.map((s) => ({ name: s.name }))}
+          items={have.map((s) => ({ name: s.skill.name }))}
         />
         <SkillList
           title="Skills to improve"
@@ -157,8 +189,8 @@ export default function AnalysisPage() {
           mark="!"
           color="bg-amber-500"
           items={gaps.map((s) => ({
-            name: s.name,
-            note: `Level ${s.current} of ${s.required}`,
+            name: s.skill.name,
+            note: `Level ${s.currentLevel} of ${s.requiredLevel}`,
           }))}
         />
       </div>
@@ -171,7 +203,7 @@ export default function AnalysisPage() {
           Generate roadmap
         </Link>
         <p className="mt-2.5 text-sm text-muted">
-          We will build a learning plan around your {gaps.length} gaps.
+          Your plan is built around your {gaps.length} {gaps.length === 1 ? "gap" : "gaps"}.
         </p>
       </div>
     </Page>
@@ -195,6 +227,7 @@ function SkillList({
     <section className={card}>
       <h2 className="mb-1 text-lg font-semibold">{title}</h2>
       <p className="mb-4 text-sm text-muted">{lead}</p>
+      {items.length === 0 && <p className="text-sm text-muted">Nothing here yet.</p>}
       <ul className="grid gap-2.5">
         {items.map((s) => (
           <li

@@ -6,6 +6,8 @@ import { control, inputClass } from "../components/ui/formStyles";
 import { useProfile } from "../components/ui/useProfile";
 import { useToast } from "../components/ui/useToast";
 import { collectErrors, isEmail } from "../components/ui/validate";
+import { api, ApiError, clearToken } from "../lib/api";
+import { clearExtras, loadExtras, saveExtras } from "../lib/profileExtras";
 
 const button =
   "h-11 cursor-pointer rounded-[10px] px-5 font-semibold transition-colors";
@@ -86,23 +88,52 @@ function PasswordField({
 }
 
 export default function SettingsPage() {
-  const { profile, setProfile } = useProfile();
+  const { profile, setProfile, loaded } = useProfile();
   const navigate = useNavigate();
-  const [emailError, setEmailError] = useState("");
+  const [emailErrors, setEmailErrors] = useState<Record<string, string>>({});
+  const [emailChanged, setEmailChanged] = useState(false);
+  const [busy, setBusy] = useState<"email" | "password" | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [confirming, setConfirming] = useState(false);
   const [toast, notify] = useToast();
 
-  function saveEmail(input: HTMLInputElement) {
-    const email = input.value.trim();
-    if (!isEmail(email)) return setEmailError("Enter a valid email address.");
-    setEmailError("");
+  async function saveEmail(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const data = new FormData(form);
+    const email = String(data.get("email")).trim();
+    const password = String(data.get("emailPassword") ?? "");
     if (email === profile.email) return;
-    setProfile({ ...profile, email });
-    notify("Email address saved");
+    const found = collectErrors(form, {
+      email: !isEmail(email) && "Enter a valid email address.",
+      emailPassword: !password && "Enter your current password to change your email.",
+    });
+    setEmailErrors(found);
+    if (Object.keys(found).length > 0) return;
+    setBusy("email");
+    try {
+      const { profile: saved } = await api<{ profile: { email: string } }>("/api/me/profile", "PATCH", {
+        email,
+        currentPassword: password,
+      });
+      // The extra profile fields are stored per email, so they move with it.
+      saveExtras(saved.email, loadExtras(profile.email));
+      clearExtras(profile.email);
+      setProfile({ ...profile, email: saved.email });
+      setEmailChanged(false);
+      notify("Email address saved");
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      const message = err instanceof Error ? err.message : "Could not save your email.";
+      if (status === 403) setEmailErrors({ emailPassword: "Current password is incorrect." });
+      else if (status === 409 || status === 400) setEmailErrors({ email: message });
+      else notify(message);
+    } finally {
+      setBusy(null);
+    }
   }
 
-  function changePassword(e: FormEvent<HTMLFormElement>) {
+  async function changePassword(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
     const data = new FormData(form);
@@ -118,9 +149,27 @@ export default function SettingsPage() {
     });
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    // shortcut: nothing is changed, replace with the API call once a backend exists.
-    form.reset();
-    notify("Password changed");
+    setBusy("password");
+    try {
+      await api("/api/me/password", "PUT", { currentPassword: cur, newPassword: next });
+      form.reset();
+      notify("Password changed");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setErrors({ current: "Current password is incorrect." });
+      } else {
+        notify(err instanceof Error ? err.message : "Could not change your password.");
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteAccount(password: string) {
+    await api("/api/me/account", "DELETE", { password });
+    clearExtras(profile.email);
+    clearToken();
+    navigate("/");
   }
 
   return (
@@ -133,25 +182,42 @@ export default function SettingsPage() {
         title="Account settings"
         lead="The email you use to sign in and receive updates."
       >
-        <form
-          noValidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            saveEmail(e.currentTarget.elements.namedItem("email") as HTMLInputElement);
-          }}
-        >
-          <label htmlFor="email" className={labelClass}>
-            Email address
-          </label>
-          <input
-            {...control("email", emailError)}
-            type="email"
-            autoComplete="email"
-            defaultValue={profile.email}
-            onBlur={(e) => saveEmail(e.target)}
-            className={inputClass}
-          />
-          <FieldError name="email" error={emailError} />
+        <form key={profile.email} noValidate onSubmit={saveEmail} className="space-y-[18px]">
+          <div>
+            <label htmlFor="email" className={labelClass}>
+              Email address
+            </label>
+            <input
+              {...control("email", emailErrors.email)}
+              type="email"
+              autoComplete="email"
+              defaultValue={profile.email}
+              disabled={!loaded}
+              onChange={(e) => setEmailChanged(e.target.value.trim() !== profile.email)}
+              className={inputClass}
+            />
+            <FieldError name="email" error={emailErrors.email} />
+          </div>
+          {emailChanged && (
+            <>
+              <PasswordField
+                label="Current password"
+                name="emailPassword"
+                autoComplete="current-password"
+                hint="Needed to change your email address."
+                error={emailErrors.emailPassword}
+              />
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={busy === "email"}
+                  className={`${primary} w-full disabled:cursor-not-allowed disabled:opacity-60 min-[761px]:w-auto`}
+                >
+                  {busy === "email" ? "Saving…" : "Save email"}
+                </button>
+              </div>
+            </>
+          )}
         </form>
       </Card>
 
@@ -180,8 +246,12 @@ export default function SettingsPage() {
             error={errors.confirm}
           />
           <div className="flex justify-end">
-            <button type="submit" className={`${primary} w-full min-[761px]:w-auto`}>
-              Change password
+            <button
+              type="submit"
+              disabled={busy === "password"}
+              className={`${primary} w-full disabled:cursor-not-allowed disabled:opacity-60 min-[761px]:w-auto`}
+            >
+              {busy === "password" ? "Changing…" : "Change password"}
             </button>
           </div>
         </form>
@@ -226,7 +296,12 @@ export default function SettingsPage() {
               You can sign back in any time.
             </small>
           </div>
-          <button type="button" onClick={() => navigate("/login")} className={ghost}>
+          <button type="button" onClick={() => {
+              clearToken();
+              navigate("/login");
+            }}
+            className={ghost}
+          >
             Log out
           </button>
         </div>
@@ -250,8 +325,7 @@ export default function SettingsPage() {
       {confirming && (
         <DeleteDialog
           onClose={() => setConfirming(false)}
-          // shortcut: nothing is deleted, replace with the API call once a backend exists.
-          onConfirm={() => navigate("/")}
+          onConfirm={deleteAccount}
         />
       )}
       <Toast message={toast} />
@@ -264,11 +338,14 @@ function DeleteDialog({
   onConfirm,
 }: {
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (password: string) => Promise<void>;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [text, setText] = useState("");
-  const confirmed = text.trim() === "DELETE";
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const confirmed = text.trim() === "DELETE" && password !== "";
 
   useEffect(() => {
     if (!ref.current?.open) ref.current?.showModal();
@@ -284,9 +361,18 @@ function DeleteDialog({
       className="m-auto w-[calc(100%-40px)] max-w-[460px] rounded-[20px] bg-white text-ink backdrop:bg-navy/60"
     >
       <form
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
-          if (confirmed) onConfirm();
+          if (!confirmed) return;
+          setBusy(true);
+          setError("");
+          try {
+            await onConfirm(password);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Could not delete your account.");
+          } finally {
+            setBusy(false);
+          }
         }}
         className="px-5 py-6 min-[761px]:p-8"
       >
@@ -294,7 +380,7 @@ function DeleteDialog({
           Delete your account?
         </h3>
         <p className="mb-[18px] text-muted">
-          This can’t be undone. Type <b>DELETE</b> to confirm.
+          This can’t be undone. Type <b>DELETE</b> and enter your password to confirm.
         </p>
         <label htmlFor="confirmation" className={labelClass}>
           Confirmation
@@ -308,16 +394,32 @@ function DeleteDialog({
           onChange={(e) => setText(e.target.value)}
           className={inputClass}
         />
+        <label htmlFor="delete-password" className={`${labelClass} mt-4`}>
+          Password
+        </label>
+        <input
+          id="delete-password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          className={inputClass}
+        />
+        {error && (
+          <p role="alert" className="mt-3 text-sm font-medium text-error">
+            {error}
+          </p>
+        )}
         <div className="mt-5 flex flex-wrap justify-end gap-3.5">
           <button type="button" onClick={() => ref.current?.close()} className={ghost}>
             Cancel
           </button>
           <button
             type="submit"
-            disabled={!confirmed}
+            disabled={!confirmed || busy}
             className={`${button} bg-error text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50`}
           >
-            Delete account
+            {busy ? "Deleting…" : "Delete account"}
           </button>
         </div>
       </form>
